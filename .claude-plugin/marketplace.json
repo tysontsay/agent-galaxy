@@ -1,0 +1,6 @@
+{
+  "name": "agent-galaxy",
+  "owner": { "name": "tysontsay" },
+  "description": "Agent galaxy: a Claude Code side pane that maps your sessions' agents as galaxies",
+  "plugins": [{ "name": "agent-galaxy", "source": "./" }]
+}

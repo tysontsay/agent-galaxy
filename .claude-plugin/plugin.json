@@ -1,0 +1,7 @@
+{
+  "name": "agent-galaxy",
+  "version": "1.0.0",
+  "description": "A galaxy-themed side pane that maps every local Claude Code session's agents as planets orbiting their main agent, with usage, edited files and plain-language agent summaries",
+  "author": { "name": "tysontsay" },
+  "types": "./types/index.d.ts"
+}

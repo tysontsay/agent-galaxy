@@ -1,64 +1,22 @@
 # Architecture
 
-How the Agent Galaxy mod fits together, so you can find things without reading the whole codebase.
-
-## The big picture
+The whole mod is one hooks module, `hooks/register.tsx`, listed in `hooks/hooks.json`. It draws nothing.
 
 ```mermaid
 flowchart LR
-  subgraph S1["Each Claude Code session (desktop app)"]
-    H["hooks/register.tsx<br/>event hooks + 5 s tick"] --> B["buildSnap()"]
-    B --> P["publish()"]
-    H --> V["viewsNow() → viewOf()"]
-    V --> R["panel.ts panelSvg()"]
-    R --> Pane["Pane (Svg)"]
-    H --> Band["AbovePrompt band<br/>✦ Agents, session and agent buttons"]
-  end
-  P --> D[("~/.claude/agent-galaxy/sessions/<sid>.json")]
-  D --> O["readOthers()"] --> V
-  T[("~/.claude/projects/…/<sid>.jsonl")] --> TT["transcriptTitle()"] --> B
+  S["Each Claude Code session"] -->|"session.start: every 5 s, $.session.usage()"| R["hooks/register.tsx"]
+  R -->|"on change or every 15 s"| F[("~/.claude/agent-galaxy/sessions/<sid>.json")]
+  F --> V["Agent Galaxy VS Code extension (watcher.ts readSnapshots)"]
 ```
 
-Every session runs its own copy of the mod. Sessions share what they show through one small JSON file each. A session reads the others' files to draw every galaxy on the machine.
-
-## Files
-
-| Path | Role |
+| Piece | What it does |
 | --- | --- |
-| `hooks/register.tsx` | The mod: event hooks, the 5 s tick, snapshot sharing, the pane and the band. All engine (`$`) calls live here. |
-| `hooks/panel.ts` | `panelSvg()`: lays out every session's galaxy, the usage strip and the agent card as one SVG. |
-| `hooks/galaxy.ts` | One galaxy: dust, the core star, planets. Seeded look per session. |
-| `hooks/space.ts` | Backdrop: near-black space, nebula glow, stars. |
-| `hooks/usage.ts` | Usage strip: context, 5-hour and weekly gauges, cost, tool-call share. |
-| `types/index.d.ts` | Shared types and the `$.state` contract (`stats`, `sessionTitle`, `zoom`, `agent`). |
-| `hooks/hooks.json`, `.claude-plugin/plugin.json` | Plugin manifest and module list. |
-| `.claude-plugin/marketplace.json` | Lets others install it with `/plugin install`. |
+| `session.start` hook | Starts a 5 s ticker for the session and prunes snapshots older than a day. One reading runs at a time. |
+| `snapshot()` | Reads `$.session.usage()`: the `five_hour` and `seven_day` rate-limit windows (percent used, reset time) and the session's estimated cost. |
+| `tick()` | Writes the snapshot when the numbers changed, or every 15 s as a heartbeat so readers know the session is alive. |
+| `sharedDir()` | `~/.claude/agent-galaxy/sessions`, found from the plugin's own `.claude` folder (both `/` and `\` separators, for Windows). |
+| `prune()` | Deletes snapshots untouched for a day, with `rm -f`; on Windows without `rm` it does nothing and the extension ignores old files anyway. |
 
-## Hooks in `register.tsx`
+## Who reads the snapshots
 
-| Hook | Does |
-| --- | --- |
-| `session.start` | Registers `/galaxy` and starts the 5 s tick. The tick reads stats and title, summarizes main (Haiku, at most one call every 30 s), builds and publishes the snapshot, and rebuilds the pane when it's open and due. One tick runs at a time. |
-| `classic.SessionStart` | Stores the session's starting title. |
-| `command.run` (`galaxy`) | Opens the pane. |
-| `agent.spawn` | Seeds the new agent's stats and opens the pane once. |
-| `tool.call` | Counts tool calls per agent and records main's file edits with lines added and removed. |
-| `ui.close` | Notes that the pane closed. |
-| `ui.render` `AbovePrompt` | The band: the ✦ Agents button, plus session and agent buttons when there are several. |
-| `ui.render` `Pane` | The galaxy SVG, rebuilt only when its shape changes or 30 s have passed. |
-
-## Shared files
-
-| File | Written by | Read by |
-| --- | --- | --- |
-| `~/.claude/agent-galaxy/sessions/<sid>.json` | `publish()` on change or every 15 s | `readOthers()` in every session. Ignored after 45 s, deleted after a day. |
-| `~/.claude/projects/<folder>/<sid>.jsonl` | Claude Code | `transcriptTitle()`, for the session's real name |
-
-## Where summaries come from
-
-- **Subagents:** Claude Code's own progress label (`AgentInfo.label`), at no cost.
-- **Main:** a short Haiku call, at most every 30 s and only when its activity changed.
-
-## Relationship to the VS Code extension
-
-`agent-galaxy-vscode` copied this repo's renderer (`hooks/*.ts` except `register.tsx`) and `viewOf()`. The two evolve separately.
+The VS Code extension (`agent-galaxy-vscode`, `src/watcher.ts`) reads every snapshot written in the last 6 hours. It takes the newest reading of each window across sessions, shows a window past its reset time as empty, and shows each session's cost on its card. Rate limits apply to the whole account, so any session's newest reading is the account's.

@@ -1,6 +1,6 @@
 # Working on the Agent Galaxy mod
 
-Rules for any coding agent working in this repo: a Claude Code mod (plugin) that draws every local session's agents as galaxies in a side pane.
+Rules for any coding agent working in this repo: a small Claude Code mod (plugin) that saves each session's rate-limit readings and cost for the Agent Galaxy VS Code extension. It draws nothing.
 
 ## Authorship
 
@@ -15,7 +15,7 @@ Rules for any coding agent working in this repo: a Claude Code mod (plugin) that
 
 When a change alters behavior, structure or setup, update in the same change:
 
-- `docs/ARCHITECTURE.md`: whenever a hook, file, shared-file format or data flow is added, removed or rewired.
+- `docs/ARCHITECTURE.md`: whenever a hook, file, shared-file format or data flow is added, removed or rewired. The snapshot format is read by the VS Code extension's `src/watcher.ts`; change both together.
 - `README.md`: whenever install steps, commands or features change.
 
 A change isn't finished until its docs match the code.

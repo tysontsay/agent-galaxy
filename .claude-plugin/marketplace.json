@@ -1,6 +1,13 @@
 {
   "name": "agent-galaxy",
-  "owner": { "name": "tysontsay" },
-  "description": "Agent galaxy: a Claude Code side pane that maps your sessions' agents as galaxies",
-  "plugins": [{ "name": "agent-galaxy", "source": "./" }]
+  "owner": {
+    "name": "tysontsay"
+  },
+  "description": "Agent Galaxy usage writer: saves each Claude Code session's rate limits and cost for the Agent Galaxy VS Code extension",
+  "plugins": [
+    {
+      "name": "agent-galaxy",
+      "source": "./"
+    }
+  ]
 }

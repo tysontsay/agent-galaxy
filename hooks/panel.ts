@@ -39,7 +39,7 @@ export type Card = {
   files?: { path: string; add: number; del: number }[]
 }
 
-export type ListRow = { id: string; name: string; kind: string; label: string; statusColor: string; color: string }
+export type ListRow = { id: string; name: string; kind: string; label: string; statusColor: string; color: string; model?: string }
 
 /** One session as the panel draws it. */
 export type SessionView = {

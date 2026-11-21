@@ -27,7 +27,7 @@ const AGENT_REF = { plugin: 'agent-galaxy', key: 'agent' } as const
 
 /** What each session shares with the others: one JSON file per session. */
 /** `summary`: the engine's own progress line for the agent (AgentInfo.label), free of model calls. */
-type SnapAgent = { id: string; name: string; type: string; status: Status; stat?: AgentStat; summary?: string }
+type SnapAgent = { id: string; name: string; type: string; status: Status; stat?: AgentStat; summary?: string; model?: string }
 type Snap = {
   v: 1
   sid: string
@@ -221,7 +221,7 @@ async function buildSnap($: EngineInterface, now: number, s: AgentStats, title: 
     cost: u.cost?.usd,
     minutes: Math.max(0, Math.round((now - u.startedAt) / 60000)),
     main: s['main'],
-    agents: agents.slice(0, 8).map(a => ({ id: a.id, name: nameOf(a), type: a.type, status: toStatus(a.status), stat: s[a.id], summary: labelLine(a) })),
+    agents: agents.slice(0, 8).map(a => ({ id: a.id, name: nameOf(a), type: a.type, status: toStatus(a.status), stat: s[a.id], summary: labelLine(a), model: a.model ?? model })),
   }
 }
 
@@ -272,6 +272,9 @@ async function publish($: EngineInterface, snap: Snap): Promise<void> {
   }
 }
 
+/** An agent's type and model, as its card and list row show it. */
+const kindOf = (a: SnapAgent) => (a.model ? `${a.type} · ${prettyModel(a.model)}` : a.type)
+
 /** A snapshot as the panel draws it. Orbits are uneven, seeded per agent. */
 function viewOf(snap: Snap, isSelf: boolean, now: number): SessionView {
   const n = snap.agents.length
@@ -281,15 +284,9 @@ function viewOf(snap: Snap, isSelf: boolean, now: number): SessionView {
     const h2 = hashStr(`${a.id}:r`)
     const h3 = hashStr(`${a.id}:e`)
     const base = n === 1 ? 105 : 62 + (i * (150 - 62)) / (n - 1)
-    const stat = a.stat
-    const sub =
-      a.status === 'run'
-        ? (a.summary ?? stat?.summary ?? 'working')
-        : a.status === 'wait'
-          ? 'waiting'
-          : a.status === 'done'
-            ? undefined
-            : 'failed'
+    // Under each agent's name: its model, so a costly model is easy to spot.
+    // What it's doing is on its card.
+    const sub = a.model ? prettyModel(a.model) : undefined
     return {
       id: a.id,
       name: a.name,
@@ -328,14 +325,15 @@ function viewOf(snap: Snap, isSelf: boolean, now: number): SessionView {
       place: snap.place,
       files: snap.main?.files ?? [],
     },
-    ...bodies.map((b, i) => card(b.id, b.name, snap.agents[i]!.type, b.status, b.color, snap.agents[i]!.stat, snap.agents[i]!.summary)),
+    ...bodies.map((b, i) => card(b.id, b.name, kindOf(snap.agents[i]!), b.status, b.color, snap.agents[i]!.stat, snap.agents[i]!.summary)),
   ]
   const rows: ListRow[] = [
     { id: 'main', name: 'main', kind: model, label: STATUS_LABEL.run, statusColor: STATUS_COLOR.run, color: '#ffd58a' },
     ...bodies.map((b, i) => ({
       id: b.id,
       name: b.name,
-      kind: snap.agents[i]!.type,
+      kind: kindOf(snap.agents[i]!),
+      model: snap.agents[i]!.model ? prettyModel(snap.agents[i]!.model!) : undefined,
       label: STATUS_LABEL[b.status],
       statusColor: STATUS_COLOR[b.status],
       color: b.color,
@@ -467,7 +465,7 @@ export const register: Register = on => {
   // and the sessions the pane last drew, for the band's buttons.
   let zoom = ''
   let agentPick = ''
-  let lastViews: { sid: string; title: string; isSelf: boolean; agents: { id: string; name: string }[] }[] = []
+  let lastViews: { sid: string; title: string; isSelf: boolean; agents: { id: string; name: string; model?: string }[] }[] = []
   const titleCache: TitleCache = { mtimeMs: 0, checkedAt: 0 }
   const othersCache: OthersCache = new Map()
   let info: Info | undefined
@@ -488,7 +486,7 @@ export const register: Register = on => {
       sid: v.sid,
       title: v.title,
       isSelf: v.isSelf,
-      agents: v.rows.map(r => ({ id: r.id, name: r.name })),
+      agents: v.rows.map(r => ({ id: r.id, name: r.name, model: r.model })),
     }))
     // A pinned agent's card replaces the session's default card (and gets the
     // reticle in its galaxy). 'main' is in every session, so pin it only in the
@@ -716,7 +714,7 @@ export const register: Register = on => {
             <Button
               key={`agent-${shown.sid}-${a.id}`}
               variant={(pinnedHere || 'main') === a.id ? 'primary' : 'secondary'}
-              label={short(a.name, 16)}
+              label={a.model ? `${short(a.name, 12)} · ${a.model.split(' ')[0]}` : short(a.name, 16)}
               onPress={() => pickAgent($, a.id)}
             />
           ))}

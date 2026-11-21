@@ -3,7 +3,8 @@
 // bar splitting the session's tool calls by agent. Static: the pane redraws
 // every few seconds, and an animation would replay on each redraw.
 
-export type Gauge = { label: string; percent?: number; detail: string }
+/** `kind` and `resetsAt` (ms) mark a rate-limit window, so a stale reading can be aged at view time. */
+export type Gauge = { label: string; percent?: number; detail: string; kind?: string; resetsAt?: number }
 export type Share = { name: string; color: string; calls: number }
 export type UsageView = { gauges: Gauge[]; cost?: number; minutes: number; shares: Share[] }
 

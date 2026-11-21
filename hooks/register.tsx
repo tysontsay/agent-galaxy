@@ -192,7 +192,9 @@ async function buildSnap($: EngineInterface, now: number, s: AgentStats, title: 
   const { sid, model, place, cwd } = info
   const limit = (kind: string, label: string): Gauge => {
     const r = u.rateLimits.find(x => x.kind === kind)
-    return r ? { label, percent: r.percentUsed, detail: resetsIn(r.resetsAt, now) } : { label, detail: 'no reading yet' }
+    if (!r) return { label, kind, detail: 'no reading yet' }
+    const at = r.resetsAt ? Date.parse(r.resetsAt) : NaN
+    return { label, kind, percent: r.percentUsed, resetsAt: Number.isFinite(at) ? at : undefined, detail: resetsIn(r.resetsAt, now) }
   }
   const ctx: Gauge = {
     label: 'Context',
@@ -386,9 +388,39 @@ async function pickAgent($: EngineInterface, id: string): Promise<void> {
 }
 
 /** Every session's view: this one from its stats, the others from their files. */
+/**
+ * The account's rate-limit windows as of now. Each session only holds the
+ * reading from its own last API response, so an idle session keeps an old
+ * figure: take the newest reading any session has (the latest window, and
+ * within one window the highest fill), and show a window whose reset time has
+ * passed as empty, since nothing has been used in the new one yet.
+ */
+function accountLimits(snaps: Snap[], now: number): Map<string, Gauge> {
+  const best = new Map<string, Gauge>()
+  for (const sn of snaps)
+    for (const g of sn.gauges) {
+      if (!g.kind || g.percent === undefined) continue
+      const cur = best.get(g.kind)
+      const newer = !cur || (g.resetsAt ?? 0) > (cur.resetsAt ?? 0)
+      const fuller = cur && (g.resetsAt ?? 0) === (cur.resetsAt ?? 0) && g.percent > (cur.percent ?? 0)
+      if (newer || fuller) best.set(g.kind, g)
+    }
+  const out = new Map<string, Gauge>()
+  for (const [kind, g] of best) {
+    if (g.resetsAt !== undefined && g.resetsAt <= now) out.set(kind, { ...g, percent: 0, detail: 'reset · none used yet' })
+    else out.set(kind, { ...g, detail: g.resetsAt === undefined ? g.detail : resetsIn(new Date(g.resetsAt).toISOString(), now) })
+  }
+  return out
+}
+
+function withLimits(snap: Snap, limits: Map<string, Gauge>): Snap {
+  return { ...snap, gauges: snap.gauges.map(g => (g.kind && limits.get(g.kind)) || g) }
+}
+
 async function viewsNow($: EngineInterface, now: number, self: Snap, cache: OthersCache): Promise<SessionView[]> {
   const others = await readOthers($, sharedDir($.plugin.root), self.sid, now, cache)
-  return [viewOf(self, true, now), ...others.map(o => viewOf(o, false, now))]
+  const limits = accountLimits([self, ...others], now)
+  return [viewOf(withLimits(self, limits), true, now), ...others.map(o => viewOf(withLimits(o, limits), false, now))]
 }
 
 /** Builds this session's snapshot from what the ticker last read. */

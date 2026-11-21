@@ -26,7 +26,8 @@ const ZOOM_REF = { plugin: 'agent-galaxy', key: 'zoom' } as const
 const AGENT_REF = { plugin: 'agent-galaxy', key: 'agent' } as const
 
 /** What each session shares with the others: one JSON file per session. */
-type SnapAgent = { id: string; name: string; type: string; status: Status; stat?: AgentStat }
+/** `summary`: the engine's own progress line for the agent (AgentInfo.label), free of model calls. */
+type SnapAgent = { id: string; name: string; type: string; status: Status; stat?: AgentStat; summary?: string }
 type Snap = {
   v: 1
   sid: string
@@ -94,6 +95,13 @@ const baseName = (p: string) => p.split('/').filter(Boolean).pop() ?? p
 
 const nameOf = (a: AgentInfo) => short(a.name ?? a.description ?? a.type, 18)
 
+/** The engine's latest progress summary for an agent as one line, when it is more than the task description. */
+function labelLine(a: AgentInfo): string | undefined {
+  const t = (a.label ?? '').replace(/\s+/g, ' ').trim()
+  if (!t || t === (a.description ?? '').replace(/\s+/g, ' ').trim()) return undefined
+  return short(t.replace(/^["']|["'.]$/g, ''), 110)
+}
+
 const kTok = (n: number) => (n >= 1000 ? `${Math.round(n / 1000)}k` : String(n))
 
 function resetsIn(iso: string | undefined, now: number): string {
@@ -152,7 +160,7 @@ async function transcriptTitle($: EngineInterface, sid: string, cwd: string, now
     // The app re-appends the title record as the session goes on, so the
     // transcript's last 1 MB nearly always holds the latest; scan the whole
     // file (grep, since transcripts outgrow the 4 MiB read) only when it doesn't.
-    const re = /"type":"custom-title","customTitle":("[^"]*")/g
+    const re = /"type":"custom-title","customTitle":("(?:[^"\\]|\\.)*")/g
     const lastIn = (text: string) => {
       let m: RegExpExecArray | null
       let last: string | undefined
@@ -162,7 +170,7 @@ async function transcriptTitle($: EngineInterface, sid: string, cwd: string, now
     }
     const tail = await $.process.run(['tail', '-c', '1048576', c.path])
     let found = lastIn(tail.stdout)
-    if (!found && !c.title) found = lastIn((await $.process.run(['grep', '-o', '"type":"custom-title","customTitle":"[^"]*"', c.path])).stdout)
+    if (!found && !c.title) found = lastIn((await $.process.run(['grep', '-o', '"type":"custom-title","customTitle":"\\([^"\\\\]\\|\\\\.\\)*"', c.path])).stdout)
     if (found) c.title = JSON.parse(found) as string
   } catch {
     // No transcript yet, or not readable: keep the last name.
@@ -213,7 +221,7 @@ async function buildSnap($: EngineInterface, now: number, s: AgentStats, title: 
     cost: u.cost?.usd,
     minutes: Math.max(0, Math.round((now - u.startedAt) / 60000)),
     main: s['main'],
-    agents: agents.slice(0, 8).map(a => ({ id: a.id, name: nameOf(a), type: a.type, status: toStatus(a.status), stat: s[a.id] })),
+    agents: agents.slice(0, 8).map(a => ({ id: a.id, name: nameOf(a), type: a.type, status: toStatus(a.status), stat: s[a.id], summary: labelLine(a) })),
   }
 }
 
@@ -229,13 +237,20 @@ async function readOthers($: EngineInterface, dir: string, selfSid: string, now:
     return []
   }
   const out: Snap[] = []
+  const seen = new Set(entries.map(e => e.name))
+  for (const k of [...cache.keys()]) if (!seen.has(k)) cache.delete(k)
   for (const e of entries) {
     if (e.kind !== 'file' || !e.name.endsWith('.json') || e.name === `${selfSid}.json`) continue
-    if (now - e.mtimeMs > STALE_MS) continue
+    if (now - e.mtimeMs > STALE_MS) {
+      cache.delete(e.name)
+      // A session gone for a day is not coming back: drop its file.
+      if (now - e.mtimeMs > 86_400_000) await $.process.run(['rm', '-f', `${dir}/${e.name}`]).catch(() => undefined)
+      continue
+    }
     // Re-read a file only when it changed since the last read.
     const hit = cache.get(e.name)
     if (hit && hit.mtimeMs === e.mtimeMs) {
-      if (now - hit.snap.updatedAt < STALE_MS) out.push(hit.snap)
+      if (hit.snap?.v === 1 && now - hit.snap.updatedAt < STALE_MS) out.push(hit.snap)
       continue
     }
     try {
@@ -269,7 +284,7 @@ function viewOf(snap: Snap, isSelf: boolean, now: number): SessionView {
     const stat = a.stat
     const sub =
       a.status === 'run'
-        ? (stat?.summary ?? 'working')
+        ? (a.summary ?? stat?.summary ?? 'working')
         : a.status === 'wait'
           ? 'waiting'
           : a.status === 'done'
@@ -291,7 +306,7 @@ function viewOf(snap: Snap, isSelf: boolean, now: number): SessionView {
   })
 
   const model = prettyModel(snap.model)
-  const card = (id: string, name: string, kind: string, status: Status, color: string, stat?: AgentStat, prompt?: string): Card => ({
+  const card = (id: string, name: string, kind: string, status: Status, color: string, stat?: AgentStat, said?: string): Card => ({
     id,
     name,
     kind,
@@ -299,10 +314,10 @@ function viewOf(snap: Snap, isSelf: boolean, now: number): SessionView {
     statusLabel: STATUS_LABEL[status],
     statusColor: STATUS_COLOR[status],
     color,
-    prompt: stat?.prompt ?? prompt,
+    prompt: stat?.prompt,
     meta: stat ? `${fmtAgo(now - stat.startedAt)} elapsed · ${stat.calls} tool calls` : 'No tool calls yet',
     // What it's working on, in words; never the raw commands.
-    summary: stat?.summary ?? (status === 'run' && stat?.calls ? 'Summarizing…' : undefined),
+    summary: said ?? stat?.summary ?? (status === 'run' && stat?.calls ? 'Summarizing…' : undefined),
     recent: [],
   })
   const cards: Card[] = [
@@ -313,7 +328,7 @@ function viewOf(snap: Snap, isSelf: boolean, now: number): SessionView {
       place: snap.place,
       files: snap.main?.files ?? [],
     },
-    ...bodies.map((b, i) => card(b.id, b.name, snap.agents[i]!.type, b.status, b.color, snap.agents[i]!.stat)),
+    ...bodies.map((b, i) => card(b.id, b.name, snap.agents[i]!.type, b.status, b.color, snap.agents[i]!.stat, snap.agents[i]!.summary)),
   ]
   const rows: ListRow[] = [
     { id: 'main', name: 'main', kind: model, label: STATUS_LABEL.run, statusColor: STATUS_COLOR.run, color: '#ffd58a' },
@@ -511,20 +526,23 @@ export const register: Register = on => {
       // Summaries for this session's running agents (main included while it
       // works): at most two per tick, each at most every 30s, and only when the
       // agent's activity changed since its last summary.
-      const agentsNow = await $.agent.list()
       const due = [
-        ...agentsNow.filter(a => toStatus(a.status) === 'run').map(a => ({ id: a.id, name: nameOf(a), type: a.type })),
-        ...(stats['main'] && now - (stats['main'].summaryAt ?? 0) >= 30_000 ? [{ id: 'main', name: 'main', type: 'orchestrator' }] : []),
+        ...(stats['main'] ? [{ id: 'main', name: 'main', type: 'orchestrator' }] : []),
       ]
         .filter(a => {
           const st = stats[a.id]
           return st && st.calls > 0 && st.summaryKey !== activityKey(st) && now - (st.summaryAt ?? 0) >= 30_000
         })
-        .slice(0, 2)
+        .slice(0, 1)
       for (const a of due) {
         const st = stats[a.id]!
         const text = await summarizeAgent($, a.name, a.type, st).catch(() => undefined)
-        if (!text) continue
+        if (!text) {
+          // Back off on a failed call too, or it is retried on every tick.
+          stats[a.id] = { ...st, summaryAt: now }
+          await editStats($, cur => (cur[a.id] ? { ...cur, [a.id]: { ...cur[a.id]!, summaryAt: now } } : cur))
+          continue
+        }
         const key = activityKey(st)
         await editStats($, cur => (cur[a.id] ? { ...cur, [a.id]: { ...cur[a.id]!, summary: text, summaryKey: key, summaryAt: now } } : cur))
         stats[a.id] = { ...st, summary: text, summaryKey: key, summaryAt: now }
@@ -540,8 +558,22 @@ export const register: Register = on => {
         $.ui.invalidate('ui.render')
       }
     }
-    ticker = $.clock.every(5000, () => void tick().catch(() => undefined))
-    void tick().catch(() => undefined)
+    // One tick at a time: a slow summary or file read must not let the next
+    // tick start on the same stale stats.
+    let busy = false
+    const guarded = async () => {
+      if (busy) return
+      busy = true
+      try {
+        await tick()
+      } catch {
+        // Try again next tick.
+      } finally {
+        busy = false
+      }
+    }
+    ticker = $.clock.every(5000, () => void guarded())
+    void guarded()
 
     return next(e)
   })
